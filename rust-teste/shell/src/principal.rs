@@ -1686,31 +1686,34 @@ pub fn work_area_for(hm: HMONITOR) -> RECT {
         // issue #319 (boot): o MyDockFinder registra o AppBar antes de o Shell começar, então a
         // primeira mensagem ABM_SETPOS já passou quando o WacOS arranca e APPBARS ainda está vazio.
         // O Windows já tinha calculado a área de trabalho correta (mi.rcWork, ex.: bottom 1493),
-        // mas o WacOS recalculava a partir do monitor inteiro (1600) e maximizava a janela por cima
-        // do Dock; quando a mensagem do Dock chegava, a janela saltava. Enquanto não há nenhum
-        // AppBar registrado, manter a borda que o Windows já calculou evita esse salto no arranque.
-        // Só se aplica quando a diferença é uma reserva de borda plausível (não uma área inválida).
-        if mydock || crate::tray::app_bars().is_empty() {
-            let cur = mi.rcWork;
-            let m = mi.rcMonitor;
-            if cur.bottom < m.bottom && cur.bottom > m.top + 200 {
-                want.bottom = want.bottom.min(cur.bottom);
-            }
-            if cur.top > m.top && cur.top < m.bottom - 200 {
-                want.top = want.top.max(cur.top);
-            }
-            if cur.right < m.right && cur.right > m.left + 200 {
-                want.right = want.right.min(cur.right);
-            }
-            if cur.left > m.left && cur.left < m.right - 200 {
-                want.left = want.left.max(cur.left);
-            }
-        }
+        // mas só devemos preservar essa borda quando o MyDockFinder estiver rodando; sem ele,
+        // mi.rcWork ainda carrega a barra escondida do Windows (ou um Dock antigo) e prendia as
+        // janelas maximizadas acima da borda inferior mesmo com o Dock oculto.
+        preserve_mydock_work_area(&mut want, mi.rcWork, mi.rcMonitor, mydock);
         if want.right - want.left < 200 || want.bottom - want.top < 200 {
             want = mi.rcMonitor; // conta errada: como antes
             want.top += menubar::reserved_on(hm);
         }
         want
+    }
+}
+/// Preserves edge reservations already computed by Windows in `mi.rcWork` when MyDockFinder
+/// is running (its `MyDockAPP` AppBar is negotiated directly with Explorer and skipped above).
+fn preserve_mydock_work_area(want: &mut RECT, cur: RECT, monitor: RECT, mydock: bool) {
+    if !mydock {
+        return;
+    }
+    if cur.bottom < monitor.bottom && cur.bottom > monitor.top + 200 {
+        want.bottom = want.bottom.min(cur.bottom);
+    }
+    if cur.top > monitor.top && cur.top < monitor.bottom - 200 {
+        want.top = want.top.max(cur.top);
+    }
+    if cur.right < monitor.right && cur.right > monitor.left + 200 {
+        want.right = want.right.min(cur.right);
+    }
+    if cur.left > monitor.left && cur.left < monitor.right - 200 {
+        want.left = want.left.max(cur.left);
     }
 }
 pub fn apply_work_area() {
@@ -3404,7 +3407,30 @@ pub fn rodar(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::key_thread_needed;
+    use super::{key_thread_needed, RECT};
+
+    #[test]
+    fn hidden_taskbar_work_area_is_ignored_without_mydockfinder() {
+        let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1200 };
+        let hidden_taskbar_work = RECT { left: 0, top: 0, right: 1920, bottom: 1152 };
+        let mut want = RECT { left: 0, top: 28, right: 1920, bottom: 1200 };
+        super::preserve_mydock_work_area(&mut want, hidden_taskbar_work, monitor, false);
+        assert_eq!(want, RECT { left: 0, top: 28, right: 1920, bottom: 1200 });
+    }
+
+    #[test]
+    fn mydockfinder_work_area_preserves_plausible_edges_only() {
+        let monitor = RECT { left: 0, top: 0, right: 2560, bottom: 1600 };
+        let mydock_work = RECT { left: 0, top: 0, right: 2560, bottom: 1493 };
+        let mut want = RECT { left: 0, top: 32, right: 2560, bottom: 1600 };
+        super::preserve_mydock_work_area(&mut want, mydock_work, monitor, true);
+        assert_eq!(want, RECT { left: 0, top: 32, right: 2560, bottom: 1493 });
+
+        let invalid_work = RECT { left: 0, top: 0, right: 2560, bottom: 150 };
+        let mut want_invalid = RECT { left: 0, top: 32, right: 2560, bottom: 1600 };
+        super::preserve_mydock_work_area(&mut want_invalid, invalid_work, monitor, true);
+        assert_eq!(want_invalid, RECT { left: 0, top: 32, right: 2560, bottom: 1600 });
+    }
 
     #[test]
     fn refresh_deadline_covers_the_first_tick_and_wraparound() {
